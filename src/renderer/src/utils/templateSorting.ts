@@ -33,8 +33,10 @@ export function buildTemplateUsageMap(rollups: readonly UsageRollup[]): Map<stri
   return usage
 }
 
+const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+
 function compareNames(left: string, right: string): number {
-  return left.localeCompare(right, undefined, { sensitivity: 'base' })
+  return nameCollator.compare(left, right)
 }
 
 /** Standard sort comparator: negative when `left` should rank above `right` (busier = higher). */

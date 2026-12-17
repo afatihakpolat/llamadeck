@@ -15,6 +15,14 @@ import {
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 
+/** Maximum number of output entries retained per template in the renderer. */
+export const MODEL_OUTPUT_LIMIT = 400
+
+export interface StoredModelOutputEvent extends ModelOutputEvent {
+  /** Per-template monotonically increasing sequence assigned on append. */
+  seq: number
+}
+
 function getInitialThemeMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system'
 
@@ -67,7 +75,7 @@ interface AppStore {
   appUpdatePreferences: UpdatePreferences | null
   templateSearch: string
   modelDownloads: Record<string, ModelDownloadInfo>
-  modelOutput: Record<string, ModelOutputEvent[]>
+  modelOutput: Record<string, StoredModelOutputEvent[]>
   selectedModelOutputId: string | null
   hfDownloads: { repoId: string; filename: string; percent: number; phase: 'downloading' | 'paused' | 'saving' | 'creating_template' | 'done' | 'error' | 'starting'; speed?: number }[]
   hubQuery: string
@@ -170,7 +178,17 @@ export const useStore = create<AppStore>((set) => ({
       else eventsByModel.set(event.id, [event])
     }
     for (const [modelId, modelEvents] of eventsByModel) {
-      nextOutput[modelId] = [...(nextOutput[modelId] || []), ...modelEvents].slice(-400)
+      const previous = nextOutput[modelId] || []
+
+      const lastSeq = previous[previous.length - 1]?.seq ?? 0
+      // Even skipped entries count toward unread totals for oversized batches.
+      const skipped = Math.max(0, modelEvents.length - MODEL_OUTPUT_LIMIT)
+      const retained = Math.max(0, MODEL_OUTPUT_LIMIT - modelEvents.length)
+      const entries = retained ? previous.slice(-retained) : []
+      for (let index = skipped; index < modelEvents.length; index++) {
+        entries.push({ ...modelEvents[index], seq: lastSeq + index + 1 })
+      }
+      nextOutput[modelId] = entries
     }
 
     return {

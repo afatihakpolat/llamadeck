@@ -23,7 +23,7 @@ const api = {
     ipcRenderer.on('litellm-manager-changed', listener)
     return () => ipcRenderer.removeListener('litellm-manager-changed', listener)
   },
-  listModels: () => ipcRenderer.invoke('list-models'),
+  listModels: (force = false) => ipcRenderer.invoke('list-models', force),
   deleteModel: (filePath: string) => ipcRenderer.invoke('delete-model', filePath),
   renameModel: (oldPath: string, newName: string) => ipcRenderer.invoke('rename-model', oldPath, newName),
   startModelDownload: (opts: object) => ipcRenderer.invoke('start-model-download', opts),
@@ -55,6 +55,8 @@ const api = {
     return () => ipcRenderer.removeListener('active-backend-changed', listener)
   },
   getTemplate: (id: string) => ipcRenderer.invoke('get-template', id),
+  getLiveSessions: () => ipcRenderer.invoke('get-live-sessions'),
+  getTemplateUsage: () => ipcRenderer.invoke('get-template-usage'),
   getUsageStats: (query?: object) => ipcRenderer.invoke('get-usage-stats', query),
   getUsageCostSettings: () => ipcRenderer.invoke('get-usage-cost-settings'),
   saveTemplate: (template: object) => ipcRenderer.invoke('save-template', template),

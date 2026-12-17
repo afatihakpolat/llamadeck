@@ -32,9 +32,9 @@ export default function Titlebar({ onCheckUpdates }: Props) {
 
     async function loadLiveSessions() {
       try {
-        const snapshot = await window.api.getUsageStats({ limit: 1 })
+        const live = await window.api.getLiveSessions()
         if (active) {
-          setLiveSessions(snapshot.liveSessions)
+          setLiveSessions(live)
         }
       } catch {
         if (active) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store/useStore'
 import type { ModelFileInfo, ModelDownloadInfo } from '../store/useStore'
@@ -377,35 +377,39 @@ function FolderTreeSection({
 }
 
 export default function ModelsView() {
-  const { models, setModels, modelDownloads, upsertModelDownload, paths } = useStore(useShallow((state) => ({
+  const { models, setModels, modelDownloads, paths } = useStore(useShallow((state) => ({
     models: state.models,
     setModels: state.setModels,
     modelDownloads: state.modelDownloads,
-    upsertModelDownload: state.upsertModelDownload,
     paths: state.paths
   })))
   const [showUrlModal, setShowUrlModal] = useState(false)
   const [loading, setLoading] = useState(false)
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({})
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (force = true) => {
     setLoading(true)
-    const m = await window.api.listModels()
-    setModels(m)
-    setLoading(false)
+    try {
+      const root = useStore.getState().paths?.models
+      const next = await window.api.listModels(force)
+      if (root === useStore.getState().paths?.models) setModels(next)
+    } catch (error) {
+      useStore.getState().pushNotification({
+        tone: 'warning', title: 'Could not refresh models', message: String(error)
+      })
+    } finally {
+      setLoading(false)
+    }
   }, [setModels])
 
   useEffect(() => {
-    refresh()
-
-    window.api.listModelDownloads().then((list: any[]) => {
-      list.forEach(dl => upsertModelDownload(dl))
-    })
-  }, [])
+    // App already subscribes to downloads and restores the active queue.
+    void refresh(false)
+  }, [refresh])
 
   const downloads = Object.values(modelDownloads)
   const activeDownloads = downloads.filter(d => d.phase !== 'cancelled')
-  const folderTree = buildFolderTree(models)
+  const folderTree = useMemo(() => buildFolderTree(models), [models])
 
   function toggleFolder(folder: string) {
     setCollapsedFolders((current) => ({
@@ -425,7 +429,7 @@ export default function ModelsView() {
           </p>
         </div>
         <div className="page-actions">
-          <button className="btn btn-ghost btn-icon" onClick={refresh} title="Refresh" disabled={loading}>
+          <button className="btn btn-ghost btn-icon" onClick={() => void refresh()} title="Refresh" disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} />
           </button>
           <button className="btn btn-secondary" onClick={() => paths && window.api.openFolder(paths.models)} disabled={!paths} title={paths?.models}>
@@ -473,7 +477,7 @@ export default function ModelsView() {
             depth={0}
             collapsedFolders={collapsedFolders}
             onToggle={toggleFolder}
-            onDeleted={refresh}
+            onDeleted={() => refresh()}
           />
         ))}
       </div>

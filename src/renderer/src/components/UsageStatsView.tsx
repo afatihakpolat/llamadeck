@@ -473,6 +473,7 @@ export default function UsageStatsView() {
   const [customFrom, setCustomFrom] = useState<string>('')
   const [customTo, setCustomTo] = useState<string>('')
   const queryRef = useRef(query)
+  const requestId = useRef(0)
 
   queryRef.current = query
 
@@ -521,51 +522,71 @@ export default function UsageStatsView() {
     return appSettings
   }
 
-  const filteredSessionRollups = sortSessionRollupsBy(
-    (snapshot?.sessionRollups ?? []).filter((session) => {
-      return sessionStatusFilter === 'all' || session.status === sessionStatusFilter
-    }),
-    sessionSortBy
-  )
-  const sessionAnalysisGroups = buildSortedSessionAnalysisGroups(filteredSessionRollups, sessionGroupBy, sessionSortBy)
-  const sessionModelGroups = buildSortedSessionModelGroups(filteredSessionRollups, sessionSortBy)
-  const filteredCostSessionRollups = sortCostSessionRollups(
-    (snapshot?.sessionRollups ?? []).filter((session) => {
-      return costSessionStatusFilter === 'all' || session.status === costSessionStatusFilter
-    }),
-    costSessionSortBy,
-    pricingForTemplate
-  )
-  const costSessionAnalysisGroups = sortCostSessionGroups(
-    buildSortedSessionAnalysisGroups(
-      filteredCostSessionRollups,
-      costSessionGroupBy,
-      costSessionSortBy === 'cost' ? 'tokens' : costSessionSortBy
-    ),
-    costSessionSortBy,
-    pricingForGroupKey
-  )
-  const costSessionModelGroups = buildSortedSessionModelGroups(filteredCostSessionRollups, costSessionSortBy, {
-    costOfTemplate: (template) => getUsageCostBreakdown(template, pricingForTemplate(template.templateId, template.modelPath)).totalCost,
-    costOfSession: (session) => getUsageCostBreakdown(session, pricingForTemplate(session.templateId, session.modelPath)).totalCost
-  })
-  const templateRollups = snapshot?.templateRollups ?? []
-  const overviewTemplateModelGroups = buildSortedTemplateModelGroups(templateRollups)
-  const costTemplateModelGroups = buildSortedTemplateModelGroups(
-    templateRollups,
-    'cost',
-    (rollup) => getUsageCostBreakdown(rollup, pricingForTemplate(rollup.templateId, rollup.modelPath)).totalCost
-  )
-  // The summary cards must reflect the same model -> template -> app-wide
-  // cascade as the rows below them, so aggregate per template rollup instead
-  // of pricing the combined summary at app-wide rates.
-  const summaryCost = snapshot
-    ? getAggregateCostBreakdown(
-        snapshot.templateRollups,
-        snapshot.summary,
-        (templateId, modelPath) => pricingForTemplate(templateId, modelPath)
-      )
-    : null
+  const {
+    filteredSessionRollups, sessionAnalysisGroups, sessionModelGroups, filteredCostSessionRollups,
+    costSessionAnalysisGroups, costSessionModelGroups, overviewTemplateModelGroups,
+    costTemplateModelGroups, summaryCost
+  } = useMemo(() => {
+    const filteredSessionRollups = sortSessionRollupsBy(
+      (activeTab === 'sessions' ? snapshot?.sessionRollups ?? [] : []).filter((session) => {
+        return sessionStatusFilter === 'all' || session.status === sessionStatusFilter
+      }),
+      sessionSortBy
+    )
+    const sessionAnalysisGroups = sessionGroupBy === 'template' || sessionGroupBy === 'status'
+      ? buildSortedSessionAnalysisGroups(filteredSessionRollups, sessionGroupBy, sessionSortBy)
+      : []
+    const sessionModelGroups = sessionGroupBy === 'model'
+      ? buildSortedSessionModelGroups(filteredSessionRollups, sessionSortBy)
+      : []
+    const filteredCostSessionRollups = sortCostSessionRollups(
+      (activeTab === 'cost' ? snapshot?.sessionRollups ?? [] : []).filter((session) => {
+        return costSessionStatusFilter === 'all' || session.status === costSessionStatusFilter
+      }),
+      costSessionSortBy,
+      pricingForTemplate
+    )
+    const costSessionAnalysisGroups = sortCostSessionGroups(
+      buildSortedSessionAnalysisGroups(
+        costSessionGroupBy === 'template' || costSessionGroupBy === 'status' ? filteredCostSessionRollups : [],
+        costSessionGroupBy,
+        costSessionSortBy === 'cost' ? 'tokens' : costSessionSortBy
+      ),
+      costSessionSortBy,
+      pricingForGroupKey
+    )
+    const costSessionModelGroups = buildSortedSessionModelGroups(
+      costSessionGroupBy === 'model' ? filteredCostSessionRollups : [],
+      costSessionSortBy, {
+        costOfTemplate: (template) => getUsageCostBreakdown(template, pricingForTemplate(template.templateId, template.modelPath)).totalCost,
+        costOfSession: (session) => getUsageCostBreakdown(session, pricingForTemplate(session.templateId, session.modelPath)).totalCost
+      }
+    )
+    const templateRollups = snapshot?.templateRollups ?? []
+    const overviewTemplateModelGroups = activeTab === 'overview' ? buildSortedTemplateModelGroups(templateRollups) : []
+    const costTemplateModelGroups = buildSortedTemplateModelGroups(
+      activeTab === 'cost' ? templateRollups : [],
+      'cost',
+      (rollup) => getUsageCostBreakdown(rollup, pricingForTemplate(rollup.templateId, rollup.modelPath)).totalCost
+    )
+    // The summary cards must reflect the same model -> template -> app-wide
+    // cascade as the rows below them, so aggregate per template rollup instead
+    // of pricing the combined summary at app-wide rates.
+    const summaryCost = activeTab === 'cost' && snapshot
+      ? getAggregateCostBreakdown(
+          snapshot.templateRollups,
+          snapshot.summary,
+          (templateId, modelPath) => pricingForTemplate(templateId, modelPath)
+        )
+      : null
+
+    return {
+      filteredSessionRollups, sessionAnalysisGroups, sessionModelGroups, filteredCostSessionRollups,
+      costSessionAnalysisGroups, costSessionModelGroups, overviewTemplateModelGroups,
+      costTemplateModelGroups, summaryCost
+    }
+  }, [snapshot, activeTab, sessionStatusFilter, sessionGroupBy, sessionSortBy,
+    costSessionStatusFilter, costSessionGroupBy, costSessionSortBy, templatesById, appSettings])
 
   function toggleUsageGroup(groupId: string) {
     setExpandedUsageGroups((current) => ({
@@ -575,6 +596,7 @@ export default function UsageStatsView() {
   }
 
   async function loadSnapshot(nextQuery: UsageStatsQuery, mode: 'initial' | 'refresh' = 'refresh') {
+    const id = ++requestId.current
     if (mode === 'initial') {
       setLoading(true)
     } else {
@@ -583,13 +605,17 @@ export default function UsageStatsView() {
 
     try {
       const nextSnapshot = await window.api.getUsageStats(nextQuery)
+      if (id !== requestId.current) return
       setSnapshot(nextSnapshot)
       setError(null)
     } catch (loadError) {
+      if (id !== requestId.current) return
       setError(loadError instanceof Error ? loadError.message : String(loadError))
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (id === requestId.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 

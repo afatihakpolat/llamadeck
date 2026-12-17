@@ -55,7 +55,7 @@ interface LlamaCppApi {
   testLiteLlmConnection: () => Promise<{ success: true; modelCount: number } | { success: false; error?: string }>
   listLiteLlmModels: () => Promise<{ success: true; models: LiteLlmModelEntry[] } | { success: false; error?: string }>
   onLiteLlmManagerChanged: (cb: (data: { at: string }) => void) => () => void
-  listModels: () => Promise<ModelFileInfo[]>
+  listModels: (force?: boolean) => Promise<ModelFileInfo[]>
   deleteModel: (filePath: string) => Promise<{ success: boolean; error?: string }>
   renameModel: (oldPath: string, newName: string) => Promise<{ success: boolean; newPath?: string; error?: string }>
   startModelDownload: (opts: { url: string; filename: string; repoId?: string; modelFolder?: string }) => Promise<{ success: boolean; id?: string; error?: string }>
@@ -76,6 +76,8 @@ interface LlamaCppApi {
   onTemplatesChanged: (cb: (data: { at: string }) => void) => () => void
   onActiveBackendChanged: (cb: (data: { name: string }) => void) => () => void
   getTemplate: (id: string) => Promise<Template | null>
+  getLiveSessions: () => Promise<UsageStatsSnapshot['liveSessions']>
+  getTemplateUsage: () => Promise<Pick<UsageStatsSnapshot['templateRollups'][number], 'templateId' | 'requestCount' | 'lastRequestAt'>[]>
   getUsageStats: (query?: Partial<UsageStatsQuery>) => Promise<UsageStatsSnapshot>
   getUsageCostSettings: () => Promise<UsageCostSettings>
   saveTemplate: (template: object) => Promise<{ success: boolean; id: string }>

@@ -479,3 +479,19 @@ export function buildUsageStatsSnapshotFromSessions(
     sessionRollups: sortSessionRollups(sessionRollups)
   }
 }
+
+export function summarizeTemplateUsage(
+  sessions: Iterable<Pick<UsagePersistedSession, 'templateId' | 'requestCount' | 'lastRequestAt'>>
+) {
+  const totals = new Map<string, { templateId: string; requestCount: number; lastRequestAt?: string }>()
+  for (const { templateId, requestCount, lastRequestAt } of sessions) {
+    if (!requestCount) continue
+    const total = totals.get(templateId) ?? { templateId, requestCount: 0 }
+    total.requestCount += requestCount
+    if (lastRequestAt && (!total.lastRequestAt || lastRequestAt > total.lastRequestAt)) {
+      total.lastRequestAt = lastRequestAt
+    }
+    totals.set(templateId, total)
+  }
+  return Array.from(totals.values())
+}

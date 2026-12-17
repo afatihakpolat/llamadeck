@@ -6,18 +6,10 @@ import { Play, Square, Settings, ChevronDown, MoreVertical, Copy, Trash, Downloa
 import type { CardState } from '../../../shared/types'
 import CmdParamsEditor from './CmdParamsEditor'
 
-interface Props { card: CardState }
+interface Props { card: CardState; modelPath?: string }
 
-function normalizeModelPath(filePath?: string): string {
-  return (filePath || '').trim().replace(/\\/g, '/').toLowerCase()
-}
-
-function getFileName(filePath?: string): string {
-  return (filePath || '').split(/[/\\]/).pop()?.toLowerCase() || ''
-}
-
-function ModelCard({ card }: Props) {
-  const { toggleCardExpanded, updateCard, setCardStatus, removeCard, backends, activeBackend, commandsSchema, setShowCreateModal, models, clearModelOutput, focusModelOutput } = useStore(useShallow((state) => ({
+function ModelCard({ card, modelPath }: Props) {
+  const { toggleCardExpanded, updateCard, setCardStatus, removeCard, backends, activeBackend, commandsSchema, setShowCreateModal, clearModelOutput, focusModelOutput } = useStore(useShallow((state) => ({
     toggleCardExpanded: state.toggleCardExpanded,
     updateCard: state.updateCard,
     setCardStatus: state.setCardStatus,
@@ -26,7 +18,6 @@ function ModelCard({ card }: Props) {
     activeBackend: state.activeBackend,
     commandsSchema: state.commandsSchema,
     setShowCreateModal: state.setShowCreateModal,
-    models: state.models,
     clearModelOutput: state.clearModelOutput,
     focusModelOutput: state.focusModelOutput
   })))
@@ -41,17 +32,8 @@ function ModelCard({ card }: Props) {
     [card.template.args, commandsSchema]
   )
   const hasModelPath = Boolean(card.template.modelPath?.trim())
-  const normalizedTemplateModelPath = normalizeModelPath(card.template.modelPath)
-  const exactModelMatch = hasModelPath
-    ? models.find((model) => normalizeModelPath(model.path) === normalizedTemplateModelPath)
-    : undefined
-  const templateFileName = getFileName(card.template.modelPath)
-  const fileNameMatches = !exactModelMatch && templateFileName
-    ? models.filter((model) => getFileName(model.path) === templateFileName)
-    : []
-  const resolvedModel = exactModelMatch || (fileNameMatches.length === 1 ? fileNameMatches[0] : undefined)
-  const resolvedModelPath = resolvedModel?.path || card.template.modelPath
-  const modelExists = Boolean(resolvedModel)
+  const resolvedModelPath = modelPath || card.template.modelPath
+  const modelExists = Boolean(modelPath)
   const preferredBackend = card.template.backendVersion
     ? backends.find((backend) => backend.name === card.template.backendVersion)
     : activeBackend
@@ -59,30 +41,13 @@ function ModelCard({ card }: Props) {
   const canStart = hasModelPath && modelExists && backendExists
 
   useEffect(() => {
+    if (!showMenu) return
     function handleClickOutside(e: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setShowMenu(false)
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
-
-  useEffect(() => {
-    if (!resolvedModel?.path || !card.template.modelPath) return
-    if (normalizeModelPath(resolvedModel.path) === normalizedTemplateModelPath) return
-
-    const nextTemplate = { ...card.template, modelPath: resolvedModel.path }
-    updateCard(card.template.id, { modelPath: resolvedModel.path })
-    window.api.saveTemplate(nextTemplate)
-  }, [card.template, normalizedTemplateModelPath, resolvedModel, updateCard])
-
-  useEffect(() => {
-    if (!commandsSchema) return
-    if (JSON.stringify(normalizedTemplateArgs) === JSON.stringify(card.template.args || {})) return
-
-    const nextTemplate = { ...card.template, args: normalizedTemplateArgs }
-    updateCard(card.template.id, { args: normalizedTemplateArgs })
-    window.api.saveTemplate(nextTemplate)
-  }, [card.template, commandsSchema, normalizedTemplateArgs, updateCard])
+  }, [showMenu])
 
   async function handleRunToggle() {
     if (runAction) return
@@ -279,11 +244,11 @@ function ModelCard({ card }: Props) {
           <ChevronDown size={16} />
         </button>
       </div>
-      <div className={`card-expanded ${isExpanded ? 'open' : ''}`}>
+      {isExpanded && <div className="card-expanded open">
         <div className="expanded-inner">
           <CmdParamsEditor templateId={card.template.id} args={normalizedTemplateArgs} />
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

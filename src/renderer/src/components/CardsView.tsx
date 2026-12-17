@@ -1,6 +1,8 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from '../store/useStore'
+import { createArgsNormalizer } from '../../../shared/commandArgs'
+import { indexModels } from '../utils/templateModels'
 import ModelCard from './ModelCard'
 import { ChevronDown, Folder, FolderOpen, Plus, Search, Upload } from 'lucide-react'
 import type { Template } from '../../../shared/types'
@@ -35,19 +37,56 @@ export default function CardsView() {
     templateSearch: state.templateSearch,
     setTemplateSearch: state.setTemplateSearch
   })))
+  const models = useStore(state => state.models)
+  const schema = useStore(state => state.commandsSchema)
+  const resolveModel = useMemo(() => indexModels(models), [models])
+  const normalize = useMemo(() => createArgsNormalizer(schema), [schema])
+
+  const checked = useMemo(() => new WeakSet<Template>(), [normalize, resolveModel])
+
+  // Repair templates independently of which folders happen to be mounted.
+  useEffect(() => {
+    const current = useStore.getState()
+    if (current.cards !== cards || current.models !== models || current.commandsSchema !== schema) return
+    let changed = false
+    const next = cards.map(card => {
+      const { template } = card
+      if (checked.has(template)) return card
+      checked.add(template)
+      const path = resolveModel(template.modelPath)
+      const args = schema ? normalize(template.args ?? {}) : template.args
+      if ((!path || path === template.modelPath) && JSON.stringify(args) === JSON.stringify(template.args)) return card
+      changed = true
+      const repaired = { ...template, args, modelPath: path ?? template.modelPath, updatedAt: new Date().toISOString() }
+      void window.api.saveTemplate(repaired).then(result => {
+        if (!result.success) throw new Error('Save failed')
+      }).catch(error => {
+        console.error('Template repair failed', error)
+        useStore.getState().pushNotification({
+          tone: 'warning',
+          title: 'Template changes could not be saved',
+          message: repaired.name + ' was updated in memory only.'
+        })
+      })
+      return { ...card, template: repaired }
+    })
+    if (changed) useStore.getState().setCards(next)
+  }, [cards, models, schema, normalize, resolveModel, checked])
+
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [sortMode, setSortMode] = useState<TemplateSortMode>(readStoredTemplateSortMode)
   const [templateUsage, setTemplateUsage] = useState<Map<string, TemplateUsage>>(() => new Map())
 
   useEffect(() => {
+    if (sortMode !== 'most-used') return
     let active = true
     let refreshTimer: number | null = null
 
     async function loadTemplateUsage() {
       try {
-        const snapshot = await window.api.getUsageStats({ limit: 1 })
+        const usage = await window.api.getTemplateUsage()
         if (active) {
-          setTemplateUsage(buildTemplateUsageMap(snapshot.templateRollups))
+          setTemplateUsage(buildTemplateUsageMap(usage))
         }
       } catch (error) {
         // Keep the last known usage counts; ranking degrades to name order only.
@@ -69,7 +108,7 @@ export default function CardsView() {
       if (refreshTimer !== null) window.clearTimeout(refreshTimer)
       unsubscribe()
     }
-  }, [])
+  }, [sortMode])
 
   function changeSortMode(mode: TemplateSortMode) {
     setSortMode(mode)
@@ -91,15 +130,12 @@ export default function CardsView() {
     () => sortCardsByMode(cards, sortMode, templateUsage),
     [cards, sortMode, templateUsage]
   )
-  const filtered = useMemo(() => {
-    if (!normalizedSearch) return sortedCards
-
-    return sortedCards.filter((card) => (
-      card.template.name.toLowerCase().includes(normalizedSearch) ||
-      (card.template.description || '').toLowerCase().includes(normalizedSearch) ||
-      (card.template.modelPath || '').toLowerCase().includes(normalizedSearch)
-    ))
-  }, [sortedCards, normalizedSearch])
+  const searchIndex = useMemo(() => sortedCards.map(({ template }) =>
+    [template.name, template.description, template.modelPath].join('\n').toLowerCase()
+  ), [sortedCards])
+  const filtered = useMemo(() => normalizedSearch
+    ? sortedCards.filter((_, index) => searchIndex[index].includes(normalizedSearch))
+    : sortedCards, [sortedCards, searchIndex, normalizedSearch])
   const visibleGroups = useMemo(
     () => sortTemplateGroupsByMode(groupTemplatesByModelFolder(filtered), sortMode, templateUsage),
     [filtered, sortMode, templateUsage]
@@ -221,13 +257,13 @@ export default function CardsView() {
                     <ChevronDown className="template-group-chevron" size={16} />
                   </span>
                 </button>
-                <div className="template-group-body" hidden={!isExpanded}>
+                {isExpanded && <div className="template-group-body">
                   <div className="cards-grid">
                     {group.cards.map((card) => (
-                      <ModelCard key={card.template.id} card={card} />
+                      <ModelCard key={card.template.id} card={card} modelPath={resolveModel(card.template.modelPath)} />
                     ))}
                   </div>
-                </div>
+                </div>}
               </section>
             )
           })}

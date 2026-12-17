@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.5] - 2026-12-16
+
+### Changed
+- My Templates opens faster and uses less memory, especially with large libraries. Closed folders and parameter editors now load their contents when opened.
+- Startup and navigation stay more responsive while LlamaDeck reads usage history and scans model and backend folders.
+- Usage Stats and Live View do less work during frequent updates.
+
+### Fixed
+- Live View keeps following new output after 400 entries and counts unread entries correctly when you scroll up.
+- An older scan can no longer overwrite a newer model list after a file change.
+
 ## [1.8.4] - 2026-10-09
 
 ### Added

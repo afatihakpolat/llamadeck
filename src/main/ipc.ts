@@ -1,3 +1,8 @@
+import {
+  findBackendExecutable, listBackendsFromDirectory, listTemplatesFromDirectory,
+  normalizeTemplateRecord, parseBuildNumber, type BackendEntry, type ModelEntry
+} from './catalog'
+import { scanModels, scanBackends, scanTemplates, loadHistory, invalidateCatalog } from './backgroundScans'
 import { ipcMain, dialog, shell, BrowserWindow, nativeTheme } from 'electron'
 import {
   existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync,
@@ -28,8 +33,7 @@ import {
   buildUsageStatsSnapshotFromSessions,
   createUsageSessionFromLive,
   finalizePersistedSession,
-  loadUsageSessions,
-  migrateLegacyUsageLedger,
+  summarizeTemplateUsage,
   type UsagePersistedSession
 } from './usageSessions'
 import { UsageSessionWriter } from './usageSessionWriter'
@@ -52,7 +56,6 @@ import type {
   ModelOutputStream,
   ModelStartedEvent,
   Template,
-  TemplatePricing,
   UsageCostSettings,
   UsageLiveSession,
   UsageRequestRecord,
@@ -71,7 +74,7 @@ import {
 } from './schemas'
 import { loadMergedSchema, resetLoaderCache } from './commandsSchemaLoader'
 import { generateCommandsSchema } from './commandsSchemaGenerator'
-import { readBackendBuildMode, writeBackendBuildMetadata } from './backendBuildMetadata'
+import { writeBackendBuildMetadata } from './backendBuildMetadata'
 import { hasActiveWork } from './activeWork'
 import { saveLiteLlmConfigFile } from './liteLlmConfigFile'
 import { buildManagedLiteLlmBaseUrl, normalizeLiteLlmHost } from '../shared/liteLlmEndpoint'
@@ -124,23 +127,6 @@ interface AppPaths {
   models: string
   templates: string
   backend: string
-}
-
-interface ModelEntry {
-  name: string
-  path: string
-  size: number
-  folder: string
-}
-
-interface BackendEntry {
-  name: string
-  displayName: string
-  flavor: BackendBuildFlavor
-  buildMode: BackendBuildMode | null
-  path: string
-  hasCommands: boolean
-  exe: string | null
 }
 
 interface BackendUpdateResult {
@@ -1241,93 +1227,6 @@ function isSafePath(base: string, target: string): boolean {
   return resolvedTarget === resolvedBase || resolvedTarget.startsWith(`${resolvedBase}${sep}`)
 }
 
-function listModelsFromDirectory(modelsDir: string): ModelEntry[] {
-  if (!existsSync(modelsDir)) return []
-
-  const exts = ['.gguf', '.bin', '.ggml']
-  const results: ModelEntry[] = []
-  const scan = (dir: string) => {
-    try {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory()) scan(join(dir, entry.name))
-        else if (exts.includes(extname(entry.name).toLowerCase()) && !entry.name.endsWith('.tmp') && !entry.name.toLowerCase().includes('mmproj')) {
-          const filePath = join(dir, entry.name)
-          const relativeFolder = relative(modelsDir, dir).replace(/\\/g, '/')
-          results.push({
-            name: entry.name,
-            path: filePath,
-            size: statSync(filePath).size,
-            folder: relativeFolder || 'Root'
-          })
-        }
-      }
-    } catch {}
-  }
-
-  scan(modelsDir)
-  return results
-}
-
-function findBackendExecutable(dir: string, depth = 0): string | null {
-  if (depth > 3) return null
-
-  try {
-    const files = readdirSync(dir, { withFileTypes: true })
-    const names = process.platform === 'win32'
-      ? ['llama-server.exe', 'llama-server', 'main.exe', 'main', 'server.exe', 'server']
-      : ['llama-server', 'main', 'server']
-
-    for (const file of files) {
-      if (!file.isDirectory() && names.includes(file.name.toLowerCase())) return file.name
-    }
-
-    for (const file of files) {
-      if (file.isDirectory()) {
-        const nested = findBackendExecutable(join(dir, file.name), depth + 1)
-        if (nested) return join(file.name, nested)
-      }
-    }
-  } catch {}
-
-  return null
-}
-
-function getBackendFlavor(name: string): BackendBuildFlavor {
-  if (/-vulkan-rpc$/i.test(name)) return 'vulkan-rpc'
-  if (/-cuda-rpc$/i.test(name)) return 'cuda-rpc'
-  if (/-cpu-rpc$/i.test(name)) return 'cpu-rpc'
-  if (/-vulkan$/i.test(name)) return 'vulkan'
-  if (/-cpu$/i.test(name)) return 'cpu'
-  return 'cuda'
-}
-
-function getBackendBaseName(name: string): string {
-  return name.replace(/-(vulkan-rpc|cuda-rpc|cpu-rpc|vulkan|cpu)$/i, '')
-}
-
-function getBackendDisplayName(basePath: string, fallbackName: string): string {
-  const versionFile = join(basePath, 'llama-version.cmake')
-  const flavor = getBackendFlavor(fallbackName)
-  const fallbackLabel = `${getBackendBaseName(fallbackName)} · ${flavor.toUpperCase()}`
-
-  try {
-    if (!existsSync(versionFile)) return fallbackLabel
-
-    const content = readFileSync(versionFile, 'utf-8')
-    const match = content.match(/set\(PACKAGE_VERSION\s+"\d+\.\d+\.(\d+)"\)/)
-    if (!match) return fallbackLabel
-
-    return `b${match[1]} · ${flavor.toUpperCase()}`
-  } catch {
-    return fallbackLabel
-  }
-}
-
-function parseBuildNumber(value: string): number {
-  const match = value.match(/(\d{3,6})/)
-  return match ? parseInt(match[1], 10) : 0
-}
-
 async function getRepoOriginUrl(repoDir?: string): Promise<string> {
   if (!repoDir) return 'https://github.com/ggml-org/llama.cpp.git'
 
@@ -1461,94 +1360,8 @@ function assertGitRepo(repoDir: string): void {
   })
 }
 
-function listTemplatesFromDirectory(templatesDir: string): Template[] {
-  if (!existsSync(templatesDir)) return []
-
-  return readdirSync(templatesDir)
-    .filter((fileName) => fileName.endsWith('.json'))
-    .map((fileName) => {
-      try {
-        const parsed = JSON.parse(readFileSync(join(templatesDir, fileName), 'utf-8')) as Record<string, unknown>
-        return normalizeTemplateRecord(parsed, { fileName, idFallback: basename(fileName, '.json') })
-      } catch {
-        return null
-      }
-    })
-    .filter((template): template is Template => Boolean(template))
-}
-
 function getTemplateById(templateId: string): Template | null {
   return listTemplatesFromDirectory(getAppPaths().templates).find((template) => template.id === templateId) ?? null
-}
-
-function normalizeTemplatePricing(value: unknown): TemplatePricing | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return undefined
-  }
-  const candidate = value as Record<string, unknown>
-  const input = candidate.inputCostPerMillion
-  const cache = candidate.cacheCostPerMillion
-  const output = candidate.outputCostPerMillion
-  if (
-    typeof input !== 'number' || !Number.isFinite(input) || input < 0 ||
-    typeof cache !== 'number' || !Number.isFinite(cache) || cache < 0 ||
-    typeof output !== 'number' || !Number.isFinite(output) || output < 0
-  ) {
-    return undefined
-  }
-  return {
-    inputCostPerMillion: input,
-    cacheCostPerMillion: cache,
-    outputCostPerMillion: output
-  }
-}
-
-function normalizeTemplateRecord(
-  template: Record<string, unknown>,
-  options: { fileName?: string; idFallback?: string } = {}
-): Template {
-  const id = typeof template.id === 'string' && template.id.trim()
-    ? template.id.trim()
-    : (options.idFallback || Date.now().toString())
-  const name = typeof template.name === 'string' && template.name.trim()
-    ? template.name.trim()
-    : 'Untitled Template'
-  const description = typeof template.description === 'string' && template.description.trim()
-    ? template.description
-    : undefined
-  const backendVersion = typeof template.backendVersion === 'string' && template.backendVersion.trim()
-    ? template.backendVersion.trim()
-    : undefined
-  const modelPath = typeof template.modelPath === 'string' && template.modelPath.trim()
-    ? template.modelPath.trim()
-    : undefined
-  const args = template.args && typeof template.args === 'object' && !Array.isArray(template.args)
-    ? template.args as Template['args']
-    : {}
-  const createdAt = typeof template.createdAt === 'string' && template.createdAt.trim()
-    ? template.createdAt
-    : new Date().toISOString()
-  const updatedAt = typeof template.updatedAt === 'string' && template.updatedAt.trim()
-    ? template.updatedAt
-    : createdAt
-  const pricing = normalizeTemplatePricing(template.pricing)
-
-  return {
-    id,
-    name,
-    ...(description ? { description } : {}),
-    ...(backendVersion ? { backendVersion } : {}),
-    ...(modelPath ? { modelPath } : {}),
-    serverPort: typeof template.serverPort === 'number' && Number.isInteger(template.serverPort)
-      ? template.serverPort
-      : 8080,
-    args,
-    launchMode: template.launchMode === 'api' ? 'api' : 'chat',
-    createdAt,
-    updatedAt,
-    ...(pricing ? { pricing } : {}),
-    ...(options.fileName ? { _file: options.fileName } : {})
-  }
 }
 
 function saveTemplateToDirectory(templatesDir: string, template: Template): void {
@@ -1561,10 +1374,10 @@ function saveTemplateToDirectory(templatesDir: string, template: Template): void
   renameSync(temporaryPath, templatePath)
 }
 
-function buildBackendUpdateResult(activeBackendName: string): BackendUpdateResult {
+async function buildBackendUpdateResult(activeBackendName: string): Promise<BackendUpdateResult> {
   return {
-    snapshot: buildFilesystemSnapshot(),
-    templates: listTemplatesFromDirectory(getAppPaths().templates),
+    snapshot: await buildFilesystemSnapshot(),
+    templates: await scanTemplates(getAppPaths().templates),
     activeBackendName
   }
 }
@@ -1587,44 +1400,11 @@ function resolveAppIconPath(): string | undefined {
   return candidates.find(existsSync)
 }
 
-function listBackendsFromDirectory(backendDir: string): BackendEntry[] {
-  if (!existsSync(backendDir)) return []
-
-  const backends = readdirSync(backendDir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      const basePath = join(backendDir, entry.name)
-      const commandsPath = join(basePath, 'commands.json')
-      const exe = findBackendExecutable(basePath)
-      const flavor = getBackendFlavor(entry.name)
-
-      return {
-        name: entry.name,
-        displayName: getBackendDisplayName(basePath, entry.name),
-        flavor,
-        buildMode: readBackendBuildMode(basePath, flavor),
-        path: basePath,
-        hasCommands: existsSync(commandsPath),
-        exe
-      }
-    })
-    .filter((backend) => backend.exe !== null)
-
-  backends.sort((left, right) => {
-    return parseBuildNumber(right.displayName) - parseBuildNumber(left.displayName)
-  })
-
-  return backends
-}
-
-function buildFilesystemSnapshot(): { paths: AppPaths; models: ModelEntry[]; backends: BackendEntry[] } {
+async function buildFilesystemSnapshot() {
   const paths = getAppPaths()
 
-  return {
-    paths,
-    models: listModelsFromDirectory(paths.models),
-    backends: listBackendsFromDirectory(paths.backend)
-  }
+  const [models, backends] = await Promise.all([scanModels(paths.models), scanBackends(paths.backend)])
+  return { paths, models, backends }
 }
 interface ModelProxyRuntime {
   close: () => Promise<void>
@@ -1643,10 +1423,17 @@ interface ModelOutputBuffer {
   events: CliModelOutputEntry[]
 }
 const modelOutputBuffers = new Map<string, ModelOutputBuffer>()
-migrateLegacyUsageLedger(LEGACY_USAGE_LEDGER_PATH, USAGE_SESSIONS_DIR, USAGE_SESSIONS_MIGRATION_MARKER)
-const persistedUsageSessions = new Map<string, UsagePersistedSession>(
-  loadUsageSessions(USAGE_SESSIONS_DIR).map((session) => [session.launchId, session])
-)
+const persistedUsageSessions = new Map<string, UsagePersistedSession>()
+const historyReady = loadHistory(LEGACY_USAGE_LEDGER_PATH, USAGE_SESSIONS_DIR, USAGE_SESSIONS_MIGRATION_MARKER)
+  .then(sessions => {
+    // A model may have already started while disk history was being read.
+    for (const session of sessions) {
+      if (!persistedUsageSessions.has(session.launchId)) persistedUsageSessions.set(session.launchId, session)
+    }
+  })
+// Observe startup failures immediately while still surfacing them to stats callers.
+void historyReady.catch(error => console.error('Failed to load usage history', error))
+let templateUsage: ReturnType<typeof summarizeTemplateUsage> | undefined
 const recentUsageRequests: UsageRequestRecord[] = []
 const liveUsageSessions = new Map<string, UsageLiveSession>()
 const usageSessionWriter = new UsageSessionWriter(USAGE_SESSIONS_DIR, {
@@ -1779,6 +1566,7 @@ function handleUsageRequestStarted(templateId: string, path: string): void {
 function handleUsageRequestFinished(templateId: string, record: UsageRequestRecord): void {
   const normalizedRecord = normalizeUsageRecord(record)
 
+  templateUsage = undefined
   appendRecentUsageRequest(normalizedRecord)
 
   const liveSession = liveUsageSessions.get(templateId)
@@ -1868,11 +1656,11 @@ async function startRunningModel(opts: RunModelOptions): Promise<RunModelResult>
 
   resetModelOutputBuffer(opts.id)
   startingProcesses.add(opts.id)
-  const template = getTemplateById(opts.id)
   const launchId = randomUUID()
   const publicHost = getPublicBindHost(opts.args)
 
   try {
+    const template = (await scanTemplates(getAppPaths().templates)).find(item => item.id === opts.id)
     const upstreamPort = await allocateLoopbackPort()
     const upstreamArgs = prepareUpstreamArgs(opts.args, upstreamPort)
     const proxyHandle: LlamaProxyHandle = await startLlamaProxy({
@@ -2031,12 +1819,12 @@ function normalizeComparablePath(filePath: string): string {
   return resolve(filePath).replace(/\\/g, '/').toLowerCase()
 }
 
-function resolveTemplateModelPath(template: Template): string {
+async function resolveTemplateModelPath(template: Template): Promise<string> {
   const configuredPath = template.modelPath?.trim()
   if (!configuredPath) throw new Error('Model file is required.')
   if (existsSync(configuredPath)) return configuredPath
 
-  const models = listModelsFromDirectory(getAppPaths().models)
+  const models = await scanModels(getAppPaths().models)
   const exactMatch = models.find((model) => normalizeComparablePath(model.path) === normalizeComparablePath(configuredPath))
   if (exactMatch) return exactMatch.path
 
@@ -2246,12 +2034,12 @@ async function validateTemplateFromCli(
   }
 
   try {
-    resolved.modelPath = resolveTemplateModelPath(template)
+    resolved.modelPath = await resolveTemplateModelPath(template)
   } catch (error) {
     errors.push(error instanceof Error ? error.message : String(error))
   }
 
-  const backend = resolveTemplateBackend(template, listBackendsFromDirectory(getAppPaths().backend))
+  const backend = resolveTemplateBackend(template, await scanBackends(getAppPaths().backend))
   if (!backend?.exe) {
     const requestedBackend = template.backendVersion || getActiveBackendName()
     errors.push(requestedBackend
@@ -2303,7 +2091,7 @@ async function validateTemplateFromCli(
 }
 
 async function startTemplateFromCli(template: Template): Promise<CliTemplateStartResult> {
-  const backends = listBackendsFromDirectory(getAppPaths().backend)
+  const backends = await scanBackends(getAppPaths().backend)
   const activeBackendName = getActiveBackendName()
   const backend = resolveTemplateBackend(template, backends)
 
@@ -2314,7 +2102,7 @@ async function startTemplateFromCli(template: Template): Promise<CliTemplateStar
       : 'No runnable backend is installed.')
   }
 
-  const modelPath = resolveTemplateModelPath(template)
+  const modelPath = await resolveTemplateModelPath(template)
   const commandsSchema = await loadMergedSchema({
     buildTag: backend.name,
     backendDir: getAppPaths().backend,
@@ -2816,14 +2604,16 @@ export function registerIpcHandlers(): void {
       return { success: false, error: String(err) }
     }
   })
-  ipcMain.handle('list-models', () => {
-    return listModelsFromDirectory(getAppPaths().models)
+  ipcMain.handle('list-models', (_e, force?: boolean) => {
+    if (force === true) invalidateCatalog()
+    return scanModels(getAppPaths().models)
   })
   ipcMain.handle('delete-model', (_e, filePath: string) => {
     try {
       const modelsDir = getAppPaths().models
       if (!isSafePath(modelsDir, filePath)) return { success: false, error: 'Access denied' }
       unlinkSync(filePath)
+      invalidateCatalog()
       const dir = dirname(filePath)
       if (dir !== modelsDir) {
         try { if (readdirSync(dir).length === 0) rmdirSync(dir) } catch {}
@@ -2841,6 +2631,7 @@ export function registerIpcHandlers(): void {
       const newPath = join(dir, newName + extname(oldPath))
       if (!isSafePath(modelsDir, newPath)) return { success: false, error: 'Access denied' }
       renameSync(oldPath, newPath)
+      invalidateCatalog()
       return { success: true, newPath }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -2887,6 +2678,7 @@ export function registerIpcHandlers(): void {
       (received, total, speed) => { task.receivedBytes = received; task.totalBytes = total; task.speed = speed; broadcastProgress(task) },
       () => {
         try { renameSync(tmpPath, finalPath) } catch {}
+        invalidateCatalog()
         task.phase = 'done'; task.speed = 0; broadcastProgress(task, true)
         setTimeout(() => { downloadTasks.delete(id); broadcastTimes.delete(id) }, 5000)
       },
@@ -2946,6 +2738,7 @@ export function registerIpcHandlers(): void {
       (received, total, speed) => { task.receivedBytes = received; task.totalBytes = total; task.speed = speed; broadcastProgress(task) },
       () => {
         try { renameSync(tmpPath, task.destPath) } catch {}
+        invalidateCatalog()
         task.phase = 'done'; task.speed = 0; broadcastProgress(task, true)
         setTimeout(() => { downloadTasks.delete(id); broadcastTimes.delete(id) }, 5000)
       },
@@ -2980,13 +2773,13 @@ export function registerIpcHandlers(): void {
     }))
   })
   ipcMain.handle('list-backends', () => {
-    return listBackendsFromDirectory(getAppPaths().backend)
+    return scanBackends(getAppPaths().backend)
   })
   ipcMain.handle('get-active-backend-name', () => {
     return getActiveBackendName()
   })
-  ipcMain.handle('set-active-backend-name', (_e, backendName: string) => {
-    const backend = listBackendsFromDirectory(getAppPaths().backend)
+  ipcMain.handle('set-active-backend-name', async (_e, backendName: string) => {
+    const backend = (await scanBackends(getAppPaths().backend))
       .find((candidate) => candidate.name === backendName)
     if (!backend) return { success: false, error: `Backend not found: ${backendName}` }
     saveActiveBackendName(backend.name)
@@ -3005,6 +2798,7 @@ export function registerIpcHandlers(): void {
         rmdirSync(dir)
       }
       rm(backendPath)
+      invalidateCatalog()
       return { success: true }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -3022,7 +2816,7 @@ export function registerIpcHandlers(): void {
     if (!existsSync(perBuildPath) && !existsSync(userOverridePath)) {
       // Lazy first-access: try to generate now. If it fails, fall through
       // to the bundled snapshot / overlay only.
-      const candidate = listBackendsFromDirectory(backendDir).find(b => b.name === backendName)
+      const candidate = (await scanBackends(backendDir)).find(b => b.name === backendName)
       if (candidate) {
         const genResult = await generateCommandsSchema({ backend: candidate })
         if (!genResult.ok) {
@@ -3045,6 +2839,7 @@ export function registerIpcHandlers(): void {
       if (!isSafePath(backendDir, backendPath)) return { success: false, error: 'Access denied' }
       if (!existsSync(backendPath)) mkdirSync(backendPath, { recursive: true })
       writeFileSync(join(backendPath, 'commands.json'), JSON.stringify(schema, null, 2))
+      invalidateCatalog()
       return { success: true }
     } catch (err) {
       return { success: false, error: String(err) }
@@ -3052,12 +2847,18 @@ export function registerIpcHandlers(): void {
   })
   ipcMain.handle('list-templates', () => {
     const templatesDir = getAppPaths().templates
-    return listTemplatesFromDirectory(templatesDir)
+    return scanTemplates(templatesDir)
   })
-  ipcMain.handle('get-template', (_e, templateId: string) => {
-    return getTemplateById(templateId)
+  ipcMain.handle('get-template', async (_e, templateId: string) => {
+    return (await scanTemplates(getAppPaths().templates)).find(item => item.id === templateId) ?? null
   })
-  ipcMain.handle('get-usage-stats', (_e, partialQuery?: Partial<UsageStatsQuery>) => {
+  ipcMain.handle('get-live-sessions', getLiveUsageSessions)
+  ipcMain.handle('get-template-usage', async () => {
+    await historyReady
+    return templateUsage ??= summarizeTemplateUsage(persistedUsageSessions.values())
+  })
+  ipcMain.handle('get-usage-stats', async (_e, partialQuery?: Partial<UsageStatsQuery>) => {
+    await historyReady
     const query: UsageStatsQuery = {
       fromTimestamp: partialQuery?.fromTimestamp ?? 0,
       toTimestamp: partialQuery?.toTimestamp ?? Date.now(),
@@ -3151,7 +2952,7 @@ export function registerIpcHandlers(): void {
       const latestTag = await getLatestGitTag(getAppPaths().backend)
       const latestNum = parseBuildNumber(latestTag.tagName)
       const backendDir = getAppPaths().backend
-      const installedBackends = existsSync(backendDir) ? listBackendsFromDirectory(backendDir) : []
+      const installedBackends = await scanBackends(backendDir)
       const isNewer = !installedBackends.some((backend) => {
         const backendNum = parseBuildNumber(backend.displayName)
         return backend.displayName === latestTag.tagName || backendNum >= latestNum
@@ -3344,17 +3145,18 @@ export function registerIpcHandlers(): void {
           }
         }
 
-        const backends = listBackendsFromDirectory(repoDir)
-        const nextBackend = backends.find((backend) => backend.name === buildName || backend.displayName === buildName) || backends[0]
-        if (!nextBackend) {
-          event.sender.send('download-progress', null)
-          resolve({ success: false, error: 'Build completed but no runnable backend was discovered.' })
-          return
-        }
-
-        event.sender.send('download-progress', { percent: 95, phase: 'generating-schema' })
+        invalidateCatalog()
         void (async () => {
           try {
+            const backends = await scanBackends(repoDir)
+            const nextBackend = backends.find((backend) => backend.name === buildName || backend.displayName === buildName) || backends[0]
+            if (!nextBackend) {
+              event.sender.send('download-progress', null)
+              resolve({ success: false, error: 'Build completed but no runnable backend was discovered.' })
+              return
+            }
+
+            event.sender.send('download-progress', { percent: 95, phase: 'generating-schema' })
             const genResult = await generateCommandsSchema({ backend: nextBackend })
             if (!genResult.ok) {
               logCommandsSchemaGen('post-build', nextBackend, genResult.error ?? 'unknown error')
@@ -3362,7 +3164,7 @@ export function registerIpcHandlers(): void {
             }
 
             event.sender.send('download-progress', { percent: 100, phase: 'done' })
-            resolve({ success: true, result: buildBackendUpdateResult(nextBackend.name) })
+            resolve({ success: true, result: await buildBackendUpdateResult(nextBackend.name) })
           } catch (err) {
             console.error('[commands-schema-gen] unexpected error:', err)
             event.sender.send('download-progress', { percent: 100, phase: 'done' })
@@ -3387,6 +3189,7 @@ export function registerIpcHandlers(): void {
       event.sender.send('download-progress', { percent: 100, phase: 'extracting' })
       if (!existsSync(extractPath)) mkdirSync(extractPath, { recursive: true })
       await extract(zipPath, { dir: extractPath })
+      invalidateCatalog()
       try { unlinkSync(zipPath) } catch {}
       return { success: true, path: extractPath }
     } catch (err) { 
@@ -3457,7 +3260,7 @@ export function registerIpcHandlers(): void {
     if (result.canceled || !result.filePaths.length) return null
     return resolve(result.filePaths[0])
   })
-  ipcMain.handle('set-app-folder', (_e, kind: ConfigurablePathKind, nextPath: string) => {
+  ipcMain.handle('set-app-folder', async (_e, kind: ConfigurablePathKind, nextPath: string) => {
     if (kind !== 'models' && kind !== 'backend') {
       return { success: false, error: 'Invalid folder kind' }
     }
@@ -3468,7 +3271,8 @@ export function registerIpcHandlers(): void {
 
     try {
       updateAppPath(kind, nextPath)
-      return { success: true, snapshot: buildFilesystemSnapshot() }
+      invalidateCatalog()
+      return { success: true, snapshot: await buildFilesystemSnapshot() }
     } catch (err) {
       return { success: false, error: String(err) }
     }
@@ -3528,6 +3332,7 @@ export function registerIpcHandlers(): void {
       (r, t, speed) => { task.receivedBytes = r; task.totalBytes = t; task.speed = speed; broadcast() },
       () => {
         try { renameSync(tmpPath, finalPath) } catch {}
+        invalidateCatalog()
         task.phase = 'done'; task.speed = 0; broadcast(true)
         setTimeout(() => { downloadTasks.delete(id); broadcastTimes.delete(id) }, 10000)
       },

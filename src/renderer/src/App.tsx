@@ -343,13 +343,6 @@ function MainApp() {
   }, [desktopApi, removeModelDownload, upsertModelDownload])
 
   useEffect(() => {
-    if (!activeBackend || !desktopApi) return
-    desktopApi.getCommands(activeBackend.name).then((cmds) => {
-      setCommandsSchema(cmds)
-    })
-  }, [activeBackend, desktopApi, setCommandsSchema])
-
-  useEffect(() => {
     if (!desktopApi) return
     desktopApi.onDownloadProgress((data) => {
       useStore.getState().setDownloadProgress(data)

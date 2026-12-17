@@ -616,9 +616,7 @@ input, textarea, select, pre {
 .card-expanded {
   border-top: 1.5px solid var(--border);
   background: var(--bg);
-  max-height: 0;
-  overflow: hidden;
-  transition: max-height 350ms cubic-bezier(.4,0,.2,1);
+  animation: fadeIn 100ms ease-out;
 }
 .card-expanded.open { max-height: 1200px; overflow-y: auto; }
 .expanded-inner { padding: 16px 18px 20px; }
@@ -1367,6 +1365,7 @@ input, textarea, select, pre {
   color: var(--text-muted);
 }
 .live-output-panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;

@@ -116,8 +116,20 @@ function buildCommandMap(commandsSchema: CommandsSchema | null): Map<string, Com
 }
 
 export function normalizeCommandArgs(args: CommandArgs, commandsSchema: CommandsSchema | null): CommandArgs {
-  const aliasMap = buildArgAliasMap(commandsSchema)
-  const commandMap = buildCommandMap(commandsSchema)
+  return createArgsNormalizer(commandsSchema)(args)
+}
+
+export function createArgsNormalizer(schema: CommandsSchema | null) {
+  const aliases = buildArgAliasMap(schema)
+  const commands = buildCommandMap(schema)
+  return (args: CommandArgs) => normalizeWithMaps(args, aliases, commands)
+}
+
+function normalizeWithMaps(
+  args: CommandArgs,
+  aliasMap: ReturnType<typeof buildArgAliasMap>,
+  commandMap: ReturnType<typeof buildCommandMap>
+): CommandArgs {
   if (aliasMap.size === 0) return { ...args }
 
   const normalizedArgs: CommandArgs = {}
